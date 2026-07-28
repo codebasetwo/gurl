@@ -3,13 +3,13 @@ use heck::TitleCase;
 use log::trace;
 use syntect::parsing::SyntaxSet;
 
-mod syntax;
 mod app;
 mod client;
 mod config;
 mod directories;
 mod errors;
 mod session;
+mod syntax;
 use errors::GurlResult;
 
 type OrderedJson = std::collections::BTreeMap<String, serde_json::Value>;
