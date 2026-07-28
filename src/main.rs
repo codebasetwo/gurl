@@ -4,14 +4,17 @@ use log::trace;
 
 mod app;
 mod client;
+mod config;
+mod directories;
 mod errors;
-
+mod session;
 use errors::GurlResult;
 
 type OrderedJson = std::collections::BTreeMap<String, serde_json::Value>;
 fn main() -> GurlResult {
     let mut app = app::App::parse();
     app.validate()?;
+    app.process_config_file();
 
     if let Some(level) = app.log_level() {
         unsafe {
@@ -20,10 +23,15 @@ fn main() -> GurlResult {
         pretty_env_logger::init();
     }
 
+    let mut session = app
+        .session
+        .as_ref()
+        .map(|name| session::Session::get_or_create(&app, name.clone(), app.host()));
+
     match app.cmd {
         Some(ref method) => {
-            let resp = client::perform_method(&app, method)?;
-            handle_response(resp)
+            let resp = client::perform_method(&app, method, &mut session)?;
+            handle_response(&app, resp, &mut session)
         }
         None => {
             let url = app.url.take().unwrap();
@@ -33,16 +41,17 @@ fn main() -> GurlResult {
             } else {
                 reqwest::Method::GET
             };
-            let resp = client::perform(&app, method, &url, &app.parameters)?;
-            handle_response(resp)
+            let resp = client::perform(&app, method, &mut session, &url, &app.parameters)?;
+            handle_response(&app, resp, &mut session)
         }
     }
 }
 
-
 fn handle_response(
+    app: &app::App,
     mut resp: reqwest::Response,
-) -> HurlResult<()> {
+    session: &mut Option<session::Session>,
+) -> GurlResult<()> {
     let status = resp.status();
     let mut s = format!(
         "{:?} {} {}\n",
@@ -63,8 +72,8 @@ fn handle_response(
 
     let result = resp.text()?;
     let content_length = match resp.content_length() {
-            Some(len) => len,
-            None => result.len() as u64,
+        Some(len) => len,
+        None => result.len() as u64,
     };
     headers.push(format!("Content-Length: {}", content_length));
     headers.sort();
@@ -82,5 +91,13 @@ fn handle_response(
             println!("{}", result);
         }
     }
+
+    if !app.read_only {
+        if let Some(s) = session {
+            s.update_with_response(&resp);
+            s.save(app)?;
+        }
+    }
+
     Ok(())
 }

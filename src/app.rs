@@ -1,8 +1,11 @@
+use std::path::PathBuf;
+
+use crate::config;
+use crate::errors::{Error, GurlResult};
+use crate::session::make_safe_pathname;
+use clap::{Parser, Subcommand};
 use log::{debug, trace};
 use std::convert::TryFrom;
-use clap::{Parser, Subcommand};
-use crate::errors::{Error, GurlResult};
-
 
 /// A command line HTTP client
 #[derive(Parser)]
@@ -14,7 +17,7 @@ pub struct App {
     #[arg(short, long)]
     pub quiet: bool,
     /// Verbose mode (-v, -vv, -vvv, etc.).
-    #[arg(short, long, parse(from_occurrences))]
+    #[arg(short, long, action = clap::ArgAction::Count)]
     pub verbose: u8,
     /// Form mode.
     #[arg(short, long)]
@@ -79,17 +82,44 @@ pub struct App {
     /// Raw JSON data from file -- key:=@filename
     ///
     /// e.g. foo:=@bar.json becomes {"foo":{"bar":"this is from bar.json"}}
-    #[arg(parse(try_from_str = parse_param))]
+    #[arg(value_parser = parse_param)]
     pub parameters: Vec<Parameter>,
+    /// Configuration file.
+    ///
+    /// A TOML file which is stored by default at HOME/.config/hurl/config
+    /// where HOME is platform dependent.
+    ///
+    /// The file supports the following optional keys with the given types:
+    /// verbose: u8
+    /// form: bool
+    /// auth: string
+    /// token: string
+    /// secure: bool
+    ///
+    /// Each option has the same meaning as the corresponding configuration
+    /// option with the same name. The verbose setting is a number from 0
+    /// meaning no logging to 5 meaning maximal log output.
 
+    #[arg(short, long, env = "GURL_CONFIG")]
+    pub config: Option<PathBuf>,
+
+    /// Session name.
+    #[arg(long)]
+    pub session: Option<String>,
+    /// Session storage location.
+    #[arg(long)]
+    pub session_dir: Option<PathBuf>,
+    /// If true then use the stored session to augment the request,
+    /// but do not modify what is stored.
+    #[arg(long)]
+    pub read_only: bool,
 }
 
-
-
-impl App {pub fn validate(&mut self) -> HurlResult<()> {
-    if self.cmd.is_none() && self.url.is_none() {
-        return Err(Error::MissingUrlAndCommand);
-    }
+impl App {
+    pub fn validate(&mut self) -> GurlResult<()> {
+        if self.cmd.is_none() && self.url.is_none() {
+            return Err(Error::MissingUrlAndCommand);
+        }
         Ok(())
     }
 
@@ -105,6 +135,44 @@ impl App {pub fn validate(&mut self) -> HurlResult<()> {
             _ => Some("trace"),
         }
     }
+
+    pub fn host(&self) -> String {
+        if let Some(url) = &self.url {
+            make_safe_pathname(url)
+        } else if let Some(cmd) = &self.cmd {
+            make_safe_pathname(&cmd.data().url)
+        } else {
+            unreachable!();
+        }
+    }
+
+    pub fn process_config_file(&mut self) {
+        let config_path = config::config_file(self);
+        let config_opt = config::read_config_file(config_path);
+        if let Some(mut config) = config_opt {
+            if self.verbose == 0 {
+                if let Some(v) = config.verbose {
+                    self.verbose = v;
+                }
+            }
+            if !self.form {
+                if let Some(f) = config.form {
+                    self.form = f;
+                }
+            }
+            if !self.secure {
+                if let Some(s) = config.secure {
+                    self.secure = s;
+                }
+            }
+            if self.auth.is_none() {
+                self.auth = config.auth.take();
+            }
+            if self.token.is_none() {
+                self.token = config.token.take();
+            }
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -117,15 +185,14 @@ pub enum Method {
     DELETE(MethodData),
 }
 
-#[derive(StructOpt, Debug)]
+#[derive(Args, Debug)]
 pub struct MethodData {
     /// The URL to request.
     pub url: String,
     /// The headers, data, and query parameters to add to the request.
-    #[structopt(parse(try_from_str = parse_param))]
+    #[arg(value_parser = parse_param)]
     pub parameters: Vec<Parameter>,
 }
-
 
 impl Method {
     pub fn data(&self) -> &MethodData {
@@ -190,20 +257,20 @@ fn gather_escapes<'a>(src: &'a str) -> Vec<Token<'a>> {
         }
         let c = b.unwrap();
         match c {
-        '\\' | '=' | '@' | ':' => {
-            if start != end {
-                tokens.push(Token::Text(&src[start..end]));
+            '\\' | '=' | '@' | ':' => {
+                if start != end {
+                    tokens.push(Token::Text(&src[start..end]));
+                }
+                tokens.push(Token::Escape(c));
+                end += 2;
+                start = end;
             }
-            tokens.push(Token::Escape(c));
-            end += 2;
-            start = end;
-        }
-        _ => end += 2,
+            _ => end += 2,
         }
     }
 }
 
-fn parse_param(src: &str) -> HurlResult<Parameter> {
+fn parse_param(src: &str) -> GurlResult<Parameter> {
     debug!("Parsing: {}", src);
     let separators = [":=@", "=@", "==", ":=", "@", "=", ":"];
     let tokens = gather_escapes(src);
@@ -213,15 +280,15 @@ fn parse_param(src: &str) -> HurlResult<Parameter> {
     for (i, token) in tokens.iter().enumerate() {
         match token {
             Token::Text(s) => {
-            for sep in separators.iter() {
-                if let Some(n) = s.find(sep) {
-                    found.push((n, sep));
+                for sep in separators.iter() {
+                    if let Some(n) = s.find(sep) {
+                        found.push((n, sep));
+                    }
                 }
-            }
-            if !found.is_empty() {
-                idx = i;
-                break;
-            }
+                if !found.is_empty() {
+                    idx = i;
+                    break;
+                }
             }
             Token::Escape(_) => {}
         }
@@ -229,24 +296,21 @@ fn parse_param(src: &str) -> HurlResult<Parameter> {
     if found.is_empty() {
         return Err(Error::ParameterMissingSeparator(src.to_owned()));
     }
-    found.sort_by(
-        |(ai, asep), (bi, bsep)| 
-        ai.cmp(bi).then(bsep.len().cmp(&asep.len()))
-    );
+    found.sort_by(|(ai, asep), (bi, bsep)| ai.cmp(bi).then(bsep.len().cmp(&asep.len())));
     let sep = found.first().unwrap().1;
     trace!("Found separator: {}", sep);
-    
+
     let mut key = String::new();
     let mut value = String::new();
     for (i, token) in tokens.iter().enumerate() {
         if i < idx {
-        match token {
-            Token::Text(s) => key.push_str(&s),
-            Token::Escape(c) => {
-                key.push('\\');
-                key.push(*c);
+            match token {
+                Token::Text(s) => key.push_str(&s),
+                Token::Escape(c) => {
+                    key.push('\\');
+                    key.push(*c);
+                }
             }
-        }
         } else if i > idx {
             match token {
                 Token::Text(s) => value.push_str(&s),
@@ -263,7 +327,7 @@ fn parse_param(src: &str) -> HurlResult<Parameter> {
                 key.push_str(k);
                 value.push_str(v);
             } else {
-            unreachable!();
+                unreachable!();
             }
         }
     }
@@ -272,7 +336,7 @@ fn parse_param(src: &str) -> HurlResult<Parameter> {
             Separator::At => Ok(Parameter::FormFile {
                 key,
                 filename: value,
-                }),
+            }),
             Separator::Equal => Ok(Parameter::Data { key, value }),
             Separator::Colon => Ok(Parameter::Header { key, value }),
             Separator::ColonEqual => Ok(Parameter::RawJsonData { key, value }),
@@ -280,17 +344,16 @@ fn parse_param(src: &str) -> HurlResult<Parameter> {
             Separator::EqualAt => Ok(Parameter::DataFile {
                 key,
                 filename: value,
-                }),
+            }),
             Separator::Snail => Ok(Parameter::RawJsonDataFile {
                 key,
                 filename: value,
-                }),
+            }),
         }
     } else {
         unreachable!();
     }
 }
-
 
 #[derive(Debug)]
 enum Separator {
@@ -322,16 +385,15 @@ impl TryFrom<&str> for Separator {
 impl From<&Method> for reqwest::Method {
     fn from(m: &Method) -> reqwest::Method {
         match m {
-        Method::HEAD(_) => reqwest::Method::HEAD,
-        Method::GET(_) => reqwest::Method::GET,
-        Method::PUT(_) => reqwest::Method::PUT,
-        Method::POST(_) => reqwest::Method::POST,
-        Method::PATCH(_) => reqwest::Method::PATCH,
-        Method::DELETE(_) => reqwest::Method::DELETE,
+            Method::HEAD(_) => reqwest::Method::HEAD,
+            Method::GET(_) => reqwest::Method::GET,
+            Method::PUT(_) => reqwest::Method::PUT,
+            Method::POST(_) => reqwest::Method::POST,
+            Method::PATCH(_) => reqwest::Method::PATCH,
+            Method::DELETE(_) => reqwest::Method::DELETE,
         }
     }
 }
-
 
 impl Parameter {
     pub fn is_form_file(&self) -> bool {
@@ -340,7 +402,7 @@ impl Parameter {
             _ => false,
         }
     }
-    
+
     pub fn is_data(&self) -> bool {
         match *self {
             Parameter::Header { .. } => false,

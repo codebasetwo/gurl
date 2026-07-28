@@ -17,7 +17,7 @@ pub type GurlResult<T> = Result<T, Error>;
 
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self)
+        write!(f, "{}", self)?
     }
 }
 
@@ -25,12 +25,12 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::ParameterMissingSeparator(s) => {
-                write!(f, "Missing separator when parsing parameter: {}", s)
+                write!(f, "Missing separator when parsing parameter: {}", s)?
             }
             Error::MissingUrlAndCommand => write!(f, "Must specify a url or a command!"),
             Error::NotFormButHasFormFile => write!(
-            f,
-            "Cannot have a form file 'key@filename' unless --form option is set"
+                f,
+                "Cannot have a form file 'key@filename' unless --form option is set"
             ),
             Error::ClientSerialization => write!(f, "Serializing the request/response failed"),
             Error::ClientTimeout => write!(f, "Timeout during request"),
@@ -42,7 +42,6 @@ impl fmt::Display for Error {
         }
     }
 }
-
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
