@@ -77,7 +77,7 @@ mut builder: RequestBuilder,
 is_form: bool,
 is_multipart: bool,
 parameters: &Vec<Parameter>,
-) -> HurlResult<RequestBuilder> {
+) -> GurlResult<RequestBuilder> {
     let mut data: HashMap<&String, Value> = HashMap::new();
     let mut multipart = if is_multipart {
             Some(Form::new())
@@ -144,24 +144,8 @@ parameters: &Vec<Parameter>,
     Ok(builder)
 }
 
-fn handle_auth(
-59 mut builder: RequestBuilder,
-60 auth: &Option<String>,
-61 token: &Option<String>,
-62 ) -> HurlResult<RequestBuilder> {
-63 if let Some(auth_string) = auth {
-64 let (username, maybe_password) = parse_auth(&auth_string)?;
-65 trace!("Parsed basic authentication. Username={}", username);
-66 builder = builder.basic_auth(username, maybe_password);
-67 }
-if let Some(bearer) = token {
-69 trace!("Parsed bearer authentication. Token={}", bearer);
-70 builder = builder.bearer_auth(bearer);
-71 }
-72 Ok(builder)
-73 }
 
-fn parse_auth(s: &str) -> HurlResult<(String, Option<String>)> {
+fn parse_auth(s: &str) -> GurlResult<(String, Option<String>)> {
     if let Some(idx) = s.find(':') {
         let (username, password_with_colon) = s.split_at(idx);
         let password = password_with_colon.trim_start_matches(':');
@@ -174,4 +158,22 @@ fn parse_auth(s: &str) -> HurlResult<(String, Option<String>)> {
         let password = rpassword::read_password_from_tty(Some("Password: "))?;
         return Ok((s.to_owned(), Some(password)));
     }
+}
+
+
+fn handle_auth(
+    mut builder: RequestBuilder,
+    auth: &Option<String>,
+    token: &Option<String>,
+) -> GurlResult<RequestBuilder> {
+    if let Some(auth_string) = auth {
+        let (username, maybe_password) = parse_auth(&auth_string)?;
+        trace!("Parsed basic authentication. Username={}", username);
+        builder = builder.basic_auth(username, maybe_password);
+    };
+    if let Some(bearer) = token {
+        trace!("Parsed bearer authentication. Token={}", bearer);
+        builder = builder.bearer_auth(bearer);
+    };
+    Ok(builder)
 }
