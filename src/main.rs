@@ -1,7 +1,9 @@
 use clap::{self, Parser};
 use heck::TitleCase;
 use log::trace;
+use syntect::parsing::SyntaxSet;
 
+mod syntax;
 mod app;
 mod client;
 mod config;
@@ -23,6 +25,9 @@ fn main() -> GurlResult {
         pretty_env_logger::init();
     }
 
+    let (ss, ts) = syntax::build()?;
+    let theme = &ts.themes["Solarized (dark)"];
+
     let mut session = app
         .session
         .as_ref()
@@ -31,7 +36,7 @@ fn main() -> GurlResult {
     match app.cmd {
         Some(ref method) => {
             let resp = client::perform_method(&app, method, &mut session)?;
-            handle_response(&app, resp, &mut session)
+            handle_response(&app, &ss, theme, resp, &mut session)
         }
         None => {
             let url = app.url.take().unwrap();
@@ -42,13 +47,15 @@ fn main() -> GurlResult {
                 reqwest::Method::GET
             };
             let resp = client::perform(&app, method, &mut session, &url, &app.parameters)?;
-            handle_response(&app, resp, &mut session)
+            handle_response(&app, &ss, theme, resp, &mut session)
         }
     }
 }
 
 fn handle_response(
     app: &app::App,
+    ss: &SyntaxSet,
+    theme: &Theme,
     mut resp: reqwest::Response,
     session: &mut Option<session::Session>,
 ) -> GurlResult<()> {
@@ -78,13 +85,16 @@ fn handle_response(
     headers.push(format!("Content-Length: {}", content_length));
     headers.sort();
     s.push_str(&(&headers[..]).join("\n"));
-    println!("{}", s);
+    highlight_string(ss, theme, "HTTP", &s);
+    // println!("{}", s);
+    println!("");
 
     let result_json: serde_json::Result<OrderedJson> = serde_json::from_str(&result);
     match result_json {
         Ok(result_value) => {
             let result_str = serde_json::to_string_pretty(&result_value)?;
-            println!("{}", result_str);
+            highlight_string(ss, theme, "JSON", &result_str);
+            // println!("{}", result_str);
         }
         Err(e) => {
             trace!("Failed to parse result to JSON: {}", e);
