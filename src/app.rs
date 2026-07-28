@@ -207,6 +207,7 @@ fn parse_param(src: &str) -> HurlResult<Parameter> {
     debug!("Parsing: {}", src);
     let separators = [":=@", "=@", "==", ":=", "@", "=", ":"];
     let tokens = gather_escapes(src);
+
     let mut found = Vec::new();
     let mut idx = 0;
     for (i, token) in tokens.iter().enumerate() {
@@ -234,6 +235,7 @@ fn parse_param(src: &str) -> HurlResult<Parameter> {
     );
     let sep = found.first().unwrap().1;
     trace!("Found separator: {}", sep);
+    
     let mut key = String::new();
     let mut value = String::new();
     for (i, token) in tokens.iter().enumerate() {
